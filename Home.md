@@ -8,12 +8,12 @@ Welcome to the **navi** documentation.
 
 ## Data Model
 
-Apply the SQL migrations in `migrations/` in order (`0001` through `0004`):
+Apply the SQL migrations in `migrations/` in order (`0001` through `0006`):
 
 | Table | Purpose |
 | --- | --- |
 | `session_versions` | Versioned session payloads shared with `link` (at most one `valid` row per `session_id`) |
-| `accounts` | Account metadata, enabled flag, proxy/UA, refresh timestamps, pending challenge state, and cooldowns |
+| `accounts` | Account metadata, enabled flag, proxy/UA, refresh timestamps, pending challenge state, disabled/cooldown schedule (`disabled_reason`, `next_eval_at`), and concurrency lease (`refresh_lock_until`) |
 | `linkedin_credentials` | 1:1 per account: username, AES-256-GCM encrypted password, and optional encrypted TOTP secret |
 | `mail_credentials` | 1:1 per account: provider, email, host, port, and AES-256-GCM encrypted mail auth payload |
 
@@ -24,19 +24,20 @@ All secrets are encrypted at rest with AES-256-GCM using `NAVI_CREDENTIAL_KEY` (
 ## Refresh Lifecycle
 
 On every scheduled sweep or admin refresh call:
-1. **Keep-alive validation first**: validates the latest active session in `session_versions`. If still accepted, updates `last_seen_at` and skips login (pass `{ "force": true }` to force a fresh login).
-2. **Browserless login**: authenticates using `linkedin_credentials` and reuses stored device cookies (`bcookie`/`bscookie`).
-3. **Automatic challenge resolution**:
+1. **Concurrency lease**: acquires an atomic per-account `refresh_lock_until` lease so concurrent cron and manual calls never overlap (`409 Conflict` on direct calls; skipped on sweeps).
+2. **Keep-alive validation first**: validates the latest active session in `session_versions`. If still accepted, updates `last_seen_at` and skips login (pass `{ "force": true }` to force a fresh login).
+3. **Browserless login**: authenticates using `linkedin_credentials` and reuses stored device cookies (`bcookie`/`bscookie`). When `proxy` is configured on an account and `NAVI_PROXY_RELAY_URL` (or a runtime `proxyFetch`) is set, traffic is routed through that proxy.
+4. **Automatic challenge resolution**:
    - **2FA TOTP**: automatically generates and submits the RFC 6238 6-digit code when `totp_secret` is configured.
    - **Email PIN**: automatically polls the account's `mail_credentials` provider, extracts the 6-digit LinkedIn PIN, and submits it to the checkpoint.
    - **Manual fallback**: if no code arrives in time (or for SMS / in-app approval), stores the encrypted pending challenge and returns `202 Accepted` so an operator can inspect it via `GET /accounts/{id}/challenge` and resolve it via `POST /accounts/{id}/challenge`.
-   - **CAPTCHAs & restrictions**: detected explicitly without bypass; previous valid sessions are never overwritten, and restricted accounts enter an automatic cooldown (`cooldown_until`, returning `429 Too Many Requests` with `Retry-After`).
+   - **Disabled / restricted accounts & CAPTCHAs**: detected explicitly without bypass; previous valid sessions are never overwritten, `disabled_reason` and `next_eval_at` are persisted in the database, sweeps skip the account until `next_eval_at` is reached, and direct calls return `429 Too Many Requests` with `Retry-After`.
 
 ---
 
 ## Admin HTTP API
 
-All routes except `GET /healthz` require `Authorization: Bearer <NAVI_ADMIN_TOKEN>`.
+All routes except `GET /healthz` and `GET /openapi.json` require `Authorization: Bearer <NAVI_ADMIN_TOKEN>`.
 
 - Error responses follow **RFC 9457 Problem Details** (`application/problem+json; charset=utf-8`).
 - `401 Unauthorized` includes `WWW-Authenticate: Bearer realm="navi"`.
@@ -47,7 +48,8 @@ All routes except `GET /healthz` require `Authorization: Bearer <NAVI_ADMIN_TOKE
 | Method | Path | Status | Description |
 | --- | --- | --- | --- |
 | `GET` | `/healthz` | `200` | Liveness check |
-| `GET` | `/status` | `200` | Account, TOTP, mail, pending challenge, cooldown, and valid session counts |
+| `GET` | `/openapi.json` | `200` | OpenAPI 3.1.0 specification |
+| `GET` | `/status` | `200` | Account (`total`, `enabled`, `with_totp`, `with_mail`, `pending_challenges`, `disabled`, `in_cooldown`) and valid session counts |
 | `GET` | `/accounts` | `200` | List accounts (metadata only, no secrets) |
 | `POST` | `/accounts` | `201` | Create account (`Location: /accounts/{id}`) with `username`, `password`, optional `totp_secret`, `mail`, `proxy`, `user_agent` |
 | `GET` | `/accounts/{id}` | `200` | Inspect one account |
@@ -58,7 +60,7 @@ All routes except `GET /healthz` require `Authorization: Bearer <NAVI_ADMIN_TOKE
 | `DELETE` | `/accounts/{id}/mail` | `204` | Remove `mail_credentials` |
 | `GET` | `/accounts/{id}/challenge` | `200` | Inspect an active pending sign-in challenge (`404` if none or expired) |
 | `POST` | `/accounts/{id}/challenge` | `200` / `202` | Submit `{ "code": "123456" }` or `{ "poll": true }` for a pending challenge |
-| `DELETE` | `/accounts/{id}/challenge` | `204` | Clear pending challenge and cooldown |
+| `DELETE` | `/accounts/{id}/challenge` | `204` | Clear pending challenge, disabled state, and cooldown |
 | `GET` | `/sessions?valid=true` | `200` | List session version metadata (no cookie payloads) |
 | `GET` | `/sessions/{id}` | `200` | Inspect latest session version metadata for `{id}` (no cookie payload) |
 | `PATCH` | `/sessions/{id}` | `200` | Enable or disable the latest session version (`{ "valid": boolean }`) |
@@ -83,6 +85,9 @@ All routes except `GET /healthz` require `Authorization: Bearer <NAVI_ADMIN_TOKE
 ### Examples
 
 ```bash
+# Fetch the OpenAPI 3.1.0 specification
+curl "$NAVI_BASE_URL/openapi.json"
+
 # Add an account with optional TOTP
 curl -X POST "$NAVI_BASE_URL/accounts" \
   -H "Authorization: Bearer $NAVI_ADMIN_TOKEN" \

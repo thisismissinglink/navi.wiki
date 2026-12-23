@@ -29,8 +29,8 @@ On every scheduled sweep or admin refresh call:
 3. **Automatic challenge resolution**:
    - **2FA TOTP**: automatically generates and submits the RFC 6238 6-digit code when `totp_secret` is configured.
    - **Email PIN**: automatically polls the account's `mail_credentials` provider, extracts the 6-digit LinkedIn PIN, and submits it to the checkpoint.
-   - **Manual fallback**: if no code arrives in time (or for SMS / in-app approval), stores the encrypted pending challenge and returns `202` so an operator can resolve it via `POST /accounts/{id}/challenge`.
-   - **CAPTCHAs & restrictions**: detected explicitly without bypass; previous valid sessions are never overwritten, and restricted accounts enter an automatic cooldown (`cooldown_until`).
+   - **Manual fallback**: if no code arrives in time (or for SMS / in-app approval), stores the encrypted pending challenge and returns `202 Accepted` so an operator can inspect it via `GET /accounts/{id}/challenge` and resolve it via `POST /accounts/{id}/challenge`.
+   - **CAPTCHAs & restrictions**: detected explicitly without bypass; previous valid sessions are never overwritten, and restricted accounts enter an automatic cooldown (`cooldown_until`, returning `429 Too Many Requests` with `Retry-After`).
 
 ---
 
@@ -38,23 +38,32 @@ On every scheduled sweep or admin refresh call:
 
 All routes except `GET /healthz` require `Authorization: Bearer <NAVI_ADMIN_TOKEN>`.
 
-| Method | Path | Description |
-| --- | --- | --- |
-| `GET` | `/healthz` | Liveness check |
-| `GET` | `/status` | Account, TOTP, mail, pending challenge, cooldown, and valid session counts |
-| `GET` | `/accounts` | List accounts (metadata only, no secrets) |
-| `POST` | `/accounts` | Create account with `username`, `password`, optional `totp_secret`, `mail`, `proxy`, `user_agent` |
-| `GET` | `/accounts/{id}` | Inspect one account |
-| `PATCH` | `/accounts/{id}` | Update credentials, TOTP, mail (`null` to clear), proxy, user-agent, or enabled flag |
-| `DELETE` | `/accounts/{id}` | Remove account and its credentials |
-| `PUT` | `/accounts/{id}/mail` | Set or update encrypted `mail_credentials` |
-| `DELETE` | `/accounts/{id}/mail` | Remove `mail_credentials` |
-| `POST` | `/accounts/{id}/challenge` | Submit `{ "code": "123456" }` or `{ "poll": true }` for a pending challenge |
-| `DELETE` | `/accounts/{id}/challenge` | Clear pending challenge and cooldown |
-| `POST` | `/admin/refresh/{id}` | Refresh one account (`{ "force"?: boolean }`) |
-| `POST` | `/admin/refresh/all` | Refresh all enabled accounts (`{ "force"?: boolean }`) |
-| `GET` | `/sessions?valid=true` | List session version metadata (no cookie payloads) |
-| `POST` | `/sessions/{id}/valid` | Enable or disable the latest session version |
+- Error responses follow **RFC 9457 Problem Details** (`application/problem+json; charset=utf-8`).
+- `401 Unauthorized` includes `WWW-Authenticate: Bearer realm="navi"`.
+- Unsupported methods on matched paths return `405 Method Not Allowed` with an `Allow` header; `HEAD` and `OPTIONS` are supported on all matched resources.
+- `429 Too Many Requests` includes a `Retry-After` header.
+- JSON write bodies require `Content-Type: application/json` (`415 Unsupported Media Type` otherwise).
+
+| Method | Path | Status | Description |
+| --- | --- | --- | --- |
+| `GET` | `/healthz` | `200` | Liveness check |
+| `GET` | `/status` | `200` | Account, TOTP, mail, pending challenge, cooldown, and valid session counts |
+| `GET` | `/accounts` | `200` | List accounts (metadata only, no secrets) |
+| `POST` | `/accounts` | `201` | Create account (`Location: /accounts/{id}`) with `username`, `password`, optional `totp_secret`, `mail`, `proxy`, `user_agent` |
+| `GET` | `/accounts/{id}` | `200` | Inspect one account |
+| `PATCH` | `/accounts/{id}` | `200` | Partially update credentials, TOTP, mail (`null` to clear), proxy, user-agent, or `enabled` |
+| `DELETE` | `/accounts/{id}` | `204` | Remove account and its credentials |
+| `GET` | `/accounts/{id}/mail` | `200` | Read mail provider metadata; pass `?verify=true&since_days=1` to verify connectivity and check for a recent code |
+| `PUT` | `/accounts/{id}/mail` | `200` | Set or replace encrypted `mail_credentials` |
+| `DELETE` | `/accounts/{id}/mail` | `204` | Remove `mail_credentials` |
+| `GET` | `/accounts/{id}/challenge` | `200` | Inspect an active pending sign-in challenge (`404` if none or expired) |
+| `POST` | `/accounts/{id}/challenge` | `200` / `202` | Submit `{ "code": "123456" }` or `{ "poll": true }` for a pending challenge |
+| `DELETE` | `/accounts/{id}/challenge` | `204` | Clear pending challenge and cooldown |
+| `GET` | `/sessions?valid=true` | `200` | List session version metadata (no cookie payloads) |
+| `GET` | `/sessions/{id}` | `200` | Inspect latest session version metadata for `{id}` (no cookie payload) |
+| `PATCH` | `/sessions/{id}` | `200` | Enable or disable the latest session version (`{ "valid": boolean }`) |
+| `POST` | `/admin/refresh/{id}` | `200` / `202` | Refresh one account (`{ "force"?: boolean }`) |
+| `POST` | `/admin/refresh/all` | `200` | Refresh all enabled accounts (`{ "force"?: boolean }`) |
 
 ---
 
@@ -85,6 +94,16 @@ curl -X PUT "$NAVI_BASE_URL/accounts/acct_01/mail" \
   -H "Authorization: Bearer $NAVI_ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"provider":"gmail","email":"user@gmail.com","client_id":"...","client_secret":"...","refresh_token":"..."}'
+
+# Verify mail credentials and check for a recent code
+curl "$NAVI_BASE_URL/accounts/acct_01/mail?verify=true&since_days=1" \
+  -H "Authorization: Bearer $NAVI_ADMIN_TOKEN"
+
+# Enable or disable a published session
+curl -X PATCH "$NAVI_BASE_URL/sessions/acct_01" \
+  -H "Authorization: Bearer $NAVI_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"valid":false}'
 
 # Trigger refresh for one account or all enabled accounts
 curl -X POST "$NAVI_BASE_URL/admin/refresh/acct_01" \

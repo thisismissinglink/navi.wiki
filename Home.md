@@ -8,7 +8,7 @@ Welcome to the **navi** documentation.
 
 ## Data Model
 
-Apply the SQL migrations in `migrations/` in order (`0001` through `0006`):
+Apply the SQL migrations in `migrations/` in order (`0001` through `0007`):
 
 | Table | Purpose |
 | --- | --- |
@@ -95,23 +95,23 @@ curl -X POST "$NAVI_BASE_URL/accounts" \
   -d '{"username":"user@example.com","password":"...","totp_secret":"JBSWY3DPEHPK3PXP"}'
 
 # Attach Gmail OAuth2 mail credentials for automatic email PIN reading
-curl -X PUT "$NAVI_BASE_URL/accounts/acct_01/mail" \
+curl -X PUT "$NAVI_BASE_URL/accounts/1/mail" \
   -H "Authorization: Bearer $NAVI_ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"provider":"gmail","email":"user@gmail.com","client_id":"...","client_secret":"...","refresh_token":"..."}'
 
 # Verify mail credentials and check for a recent code
-curl "$NAVI_BASE_URL/accounts/acct_01/mail?verify=true&since_days=1" \
+curl "$NAVI_BASE_URL/accounts/1/mail?verify=true&since_days=1" \
   -H "Authorization: Bearer $NAVI_ADMIN_TOKEN"
 
 # Enable or disable a published session
-curl -X PATCH "$NAVI_BASE_URL/sessions/acct_01" \
+curl -X PATCH "$NAVI_BASE_URL/sessions/1" \
   -H "Authorization: Bearer $NAVI_ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"valid":false}'
 
 # Trigger refresh for one account or all enabled accounts
-curl -X POST "$NAVI_BASE_URL/admin/refresh/acct_01" \
+curl -X POST "$NAVI_BASE_URL/admin/refresh/1" \
   -H "Authorization: Bearer $NAVI_ADMIN_TOKEN" \
   -H "Content-Type: application/json" -d '{}'
 
